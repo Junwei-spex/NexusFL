@@ -57,23 +57,25 @@ local CONFIG = {
 	OptimizeWater = true,
 
 	-- Tối ưu BasePart bằng weak table (0 connection/part)
-	OptimizeBaseParts = true,
+	-- Tắt xử lý hàng loạt BasePart; đây là phần tốn nhất khi map/skill tạo nhiều đối tượng.
+	OptimizeBaseParts = false,
 	KeepCharacterParts = true, -- giữ nguyên nhân vật người chơi
 	KeepNPCParts = true, -- giữ nguyên NPC/boss có Humanoid
 	KeepCameraParts = true, -- giữ nguyên viewmodel trong CurrentCamera
 	KeepSpecialMaterials = false, -- false = giảm cả Neon/ForceField
 
 	-- Thiết lập riêng cho tầng 2 (SIÊU GIẢM / ULTRA) để triệt tiêu hiệu ứng chiêu còn sót
-	UltraHideNonCollideVFX = true, -- ẩn BasePart/MeshPart/Union không va chạm (trong VFXFolders hoặc Neon/ForceField hoặc mới spawn)
+	-- Không ẩn từng part mới sinh trong lúc skill chạy; vẫn tắt ParticleEmitter/Trail/Beam bên dưới.
+	UltraHideNonCollideVFX = false,
 	UltraHideAllNonCollide = false, -- true = ẩn MỌI BasePart không va chạm ngoài nhân vật/NPC (cẩn thận mất lá cây/đồ trang trí)
-	UltraHideVFXSpecialMesh = true, -- đặt Scale = 0 cho SpecialMesh trong VFXFolders / gắn trên part đã ẩn
+	UltraHideVFXSpecialMesh = false, -- tránh sửa từng SpecialMesh khi skill tạo nhiều VFX
 	UltraDisableVFXGuis = true, -- tắt BillboardGui/SurfaceGui trong VFXFolders
 	UltraDisableAllWorldGuis = false, -- true = tắt cả BillboardGui/SurfaceGui ngoài nhân vật (sẽ ẩn tên NPC/quest)
-	DelayedRecheckSec = 0.15, -- quét lại part/FX mới spawn sau 0.15s ở tầng ULTRA
+	DelayedRecheckSec = 0, -- tránh tạo hàng loạt task.delay khi skill spawn VFX dồn dập
 
 	VFXFolders = { "_WorldOrigin", "Effects", "VFX", "FX", "Projectiles", "Particles", "Debris" },
 	MaxAncestorCheckDepth = 10,
-	ScanTimeBudgetMs = 6, -- ngân sách ms/frame khi quét hoặc khôi phục
+	ScanTimeBudgetMs = 3, -- ngân sách ms/frame khi quét hoặc khôi phục
 }
 
 -- CLEAN OLD GUI (an toàn cả với SignalBehavior = Deferred)
@@ -677,10 +679,16 @@ end
 
 local function scanContainer(container, token, tier, charSet, camera, budget)
 	if not container then return end
-	local items = container:GetDescendants()
+	-- Duyệt theo từng node thay vì GetDescendants() tạo một bảng rất lớn cùng lúc.
+	local stack = container:GetChildren()
 	local sliceStart = os.clock()
-	for _, obj in ipairs(items) do
+	while #stack > 0 do
 		if token ~= scanToken or currentTier ~= tier or destroyed then return end
+		local obj = table.remove(stack)
+		local children = obj:GetChildren()
+		for _, child in ipairs(children) do
+			stack[#stack + 1] = child
+		end
 		reduceObj(obj, tier, charSet, camera, false)
 		if os.clock() - sliceStart >= budget then
 			refreshUI()
@@ -718,24 +726,9 @@ local function applyTier(tier)
 		local charSet = buildCharSet()
 		local camera = workspace.CurrentCamera
 
-		-- Quét ưu tiên Lighting, Terrain, VFXFolders trước để triệt tiêu chiêu ngay
+		-- Quét mỗi nhánh đúng một lần; Workspace bao gồm Terrain và các thư mục VFX.
 		scanContainer(Lighting, token, tier, charSet, camera, budget)
 		if token ~= scanToken or currentTier ~= tier or destroyed then return end
-
-		if workspace.Terrain then
-			scanContainer(workspace.Terrain, token, tier, charSet, camera, budget)
-			if token ~= scanToken or currentTier ~= tier or destroyed then return end
-		end
-
-		for _, folderName in ipairs(CONFIG.VFXFolders) do
-			local folder = workspace:FindFirstChild(folderName)
-			if folder then
-				scanContainer(folder, token, tier, charSet, camera, budget)
-				if token ~= scanToken or currentTier ~= tier or destroyed then return end
-			end
-		end
-
-		-- Quét toàn bộ workspace
 		scanContainer(workspace, token, tier, charSet, camera, budget)
 
 		if token == scanToken and currentTier == tier and not destroyed then
