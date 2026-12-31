@@ -49,7 +49,7 @@ local CONFIG = {
 	DisableLights = true,
 	DisableHighlights = true,
 	DisableExplosions = true,
-	DisableDecals = false, -- true = ẩn thêm toàn bộ Decal/Texture
+	DisableDecals = true, -- ẩn toàn bộ Decal/Texture để giảm hình ảnh mạnh
 	HideParticleBursts = true, -- chặn ParticleEmitter:Emit()
 	KeepColorCorrection = true,
 	AffectGlobalShadows = true,
@@ -57,20 +57,21 @@ local CONFIG = {
 	OptimizeWater = true,
 
 	-- Tối ưu BasePart bằng weak table (0 connection/part)
-	-- Tắt xử lý hàng loạt BasePart; đây là phần tốn nhất khi map/skill tạo nhiều đối tượng.
-	OptimizeBaseParts = false,
+	-- Tối ưu vật liệu/bóng theo lát quét; không tạo connection riêng cho từng part.
+	OptimizeBaseParts = true,
 	KeepCharacterParts = true, -- giữ nguyên nhân vật người chơi
 	KeepNPCParts = true, -- giữ nguyên NPC/boss có Humanoid
 	KeepCameraParts = true, -- giữ nguyên viewmodel trong CurrentCamera
 	KeepSpecialMaterials = false, -- false = giảm cả Neon/ForceField
 
 	-- Thiết lập riêng cho tầng 2 (SIÊU GIẢM / ULTRA) để triệt tiêu hiệu ứng chiêu còn sót
-	-- Không ẩn từng part mới sinh trong lúc skill chạy; vẫn tắt ParticleEmitter/Trail/Beam bên dưới.
-	UltraHideNonCollideVFX = false,
-	UltraHideAllNonCollide = false, -- true = ẩn MỌI BasePart không va chạm ngoài nhân vật/NPC (cẩn thận mất lá cây/đồ trang trí)
-	UltraHideVFXSpecialMesh = false, -- tránh sửa từng SpecialMesh khi skill tạo nhiều VFX
+	-- Ẩn part không va chạm trong VFX và part mới spawn khi ULTRA.
+	UltraHideNonCollideVFX = true,
+	-- Chế độ mạnh: ẩn mọi part không va chạm ngoài nhân vật/NPC.
+	UltraHideAllNonCollide = true, -- true = ẩn MỌI BasePart không va chạm ngoài nhân vật/NPC (cẩn thận mất lá cây/đồ trang trí)
+	UltraHideVFXSpecialMesh = true, -- ẩn mesh của VFX trong lượt quét chia nhỏ
 	UltraDisableVFXGuis = true, -- tắt BillboardGui/SurfaceGui trong VFXFolders
-	UltraDisableAllWorldGuis = false, -- true = tắt cả BillboardGui/SurfaceGui ngoài nhân vật (sẽ ẩn tên NPC/quest)
+	UltraDisableAllWorldGuis = true, -- chế độ mạnh: tắt BillboardGui/SurfaceGui thế giới (có thể ẩn nhãn quest)
 	DelayedRecheckSec = 0, -- tránh tạo hàng loạt task.delay khi skill spawn VFX dồn dập
 
 	VFXFolders = { "_WorldOrigin", "Effects", "VFX", "FX", "Projectiles", "Particles", "Debris" },
@@ -104,6 +105,11 @@ local lastDetectAt = -math.huge
 -- Ring-ish queue O(1) cho timestamp VFX spawn
 local detectTimestamps = {}
 local detectHead = 1
+local pendingAdded = {}
+local pendingAddedHead = 1
+local pendingAddedTail = 0
+local pendingAddedSet = setmetatable({}, { __mode = "k" })
+local pendingWorkerRunning = false
 
 local HIDDEN_SEQ = NumberSequence.new(1)
 local ZERO_SEQ = NumberSequence.new(0)
@@ -766,15 +772,32 @@ end
 
 local function onAdded(obj, isWorkspace)
 	if destroyed then return end
-	if currentTier > 0 and CONFIG.UseFallbackScanner then
-		local camera = workspace.CurrentCamera
-		reduceObj(obj, currentTier, nil, camera, isWorkspace)
-		-- Quét lại sau 0.15s ở tầng ULTRA để bắt part/FX được script game gán thuộc tính trễ
-		if currentTier >= 2 and isWorkspace and CONFIG.DelayedRecheckSec > 0 then
-			task.delay(CONFIG.DelayedRecheckSec, function()
-				if not destroyed and currentTier >= 2 and obj.Parent then
-					reduceObj(obj, currentTier, nil, workspace.CurrentCamera, true)
+	if currentTier > 0 and CONFIG.UseFallbackScanner and not pendingAddedSet[obj] then
+		pendingAddedSet[obj] = true
+		pendingAddedTail += 1
+		pendingAdded[pendingAddedTail] = { obj, isWorkspace }
+		if not pendingWorkerRunning then
+			pendingWorkerRunning = true
+			task.spawn(function()
+				local sliceStart = os.clock()
+				while not destroyed and pendingAddedHead <= pendingAddedTail do
+					local item = pendingAdded[pendingAddedHead]
+					pendingAdded[pendingAddedHead] = nil
+					pendingAddedHead += 1
+					local addedObj, addedToWorkspace = item[1], item[2]
+					pendingAddedSet[addedObj] = nil
+					if addedObj.Parent and currentTier > 0 then
+						reduceObj(addedObj, currentTier, nil, workspace.CurrentCamera, addedToWorkspace)
+					end
+					if os.clock() - sliceStart >= getTimeBudget() then
+						task.wait()
+						sliceStart = os.clock()
+					end
 				end
+				table.clear(pendingAdded)
+				pendingAddedHead = 1
+				pendingAddedTail = 0
+				pendingWorkerRunning = false
 			end)
 		end
 	end
